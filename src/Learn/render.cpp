@@ -1,16 +1,20 @@
+#include <atomic>
+#include <deque>
 #include <iostream>
+#include <mutex>
+#include <thread>
+#include <tuple>
 
 #define _USE_MATH_DEFINES // To get M_PI
 #include <math.h>
 
 // SDL libs
+#define SDL_MAIN_HANDLED // The main function is the one of the application, not SDL2main.
 #include <SDL.h>
 #include <SDL_image.h>
 #include <SDL_ttf.h>
 #include <float.h>
 
-#include <gegelati.h>
-#include "pendulum.h"
 #include "render.h"
 
 /**
@@ -27,15 +31,45 @@ typedef struct sdlDisplay {
 // sdlDisplay instance
 static sdlDisplay display;
 
-void Render::renderInit() {
+// Replay of (frame, angle, torque), filled by addFrame and shown by the display thread.
+static std::mutex replayMutex;
+static std::deque<std::tuple<uint64_t, double, double>> replay;
+
+// Number of replays started, shown by the display.
+static uint64_t nbReplays = 0;
+
+// Boolean value for closing the display.
+static std::atomic<bool> exitDisplay{ false };
+
+// Boolean value for activating and disabling the new replays.
+static std::atomic<bool> toggleDisplay{ true };
+
+/**
+* \brief Thread of the display, which the end of the program waits for.
+*/
+static struct DisplayThread {
+	std::thread thread;
+
+	~DisplayThread() {
+		if (thread.joinable()) {
+			std::cout << std::endl << "Close the pendulum window to exit." << std::endl;
+			thread.join();
+		}
+	}
+} displayThread;
+
+bool Render::renderInit() {
 	display.screen = NULL;
 	display.renderer = NULL;
 
 	// Initialize SDL
 	fprintf(stderr, "SDL_Init_Start\n");
+	SDL_SetMainReady();
+	// Keep Ctrl+C stopping the program: by default SDL turns it into an SDL_QUIT event, which only closes the display.
+	SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
 	if (SDL_Init(SDL_INIT_VIDEO)) {
 		fprintf(stderr, "Could not initialize SDL - %s\n", SDL_GetError());
-		exit(1);
+		return false;
 	}
 	fprintf(stderr, "SDL_Init_End\n");
 
@@ -58,13 +92,13 @@ void Render::renderInit() {
 		DISPLAY_W, DISPLAY_H, SDL_WINDOW_SHOWN);
 	if (!display.screen) {
 		fprintf(stderr, "SDL: could not set video mode - exiting\n");
-		exit(1);
+		return false;
 	}
 	// Create renderer
 	display.renderer = SDL_CreateRenderer(display.screen, -1, SDL_RENDERER_ACCELERATED);
 	if (!display.renderer) {
 		fprintf(stderr, "SDL: could not create renderer - exiting\n");
-		exit(1);
+		return false;
 	}
 
 	// Open pendulum image
@@ -72,14 +106,14 @@ void Render::renderInit() {
 
 	if (!surfacePendulum) {
 		fprintf(stderr, "IMG_Load: %s\n", IMG_GetError());
-		exit(1);
+		return false;
 	}
 
 	display.texturePendulum = SDL_CreateTextureFromSurface(display.renderer,
 		surfacePendulum);
 	if (!display.texturePendulum) {
 		fprintf(stderr, "SDL: could not create pendulum texture - exiting\n");
-		exit(1);
+		return false;
 	}
 
 	// Open arrow image
@@ -87,60 +121,68 @@ void Render::renderInit() {
 
 	if (!surfaceArrow) {
 		fprintf(stderr, "IMG_Load: %s\n", IMG_GetError());
-		exit(1);
+		return false;
 	}
 
 	display.textureArrow = SDL_CreateTextureFromSurface(display.renderer,
 		surfaceArrow);
 	if (!display.textureArrow) {
 		fprintf(stderr, "SDL: could not create texture - exiting\n");
-		exit(1);
+		return false;
 	}
+	return true;
 }
 
-void Render::controllerLoop(std::atomic<bool>& exit, std::atomic<bool>& toggleDisplay, std::atomic<bool>& doDisplay,
-	const TPG::TPGVertex** bestRoot, const Instructions::Set& set, Pendulum& pendulumLE, const Learn::LearningParameters& params,
-	std::atomic<uint64_t>& generation) {
+void Render::addFrame(uint64_t frame, double angle, double torque) {
+	// The display is closed, or the new replays are deactivated.
+	if (exitDisplay || !toggleDisplay) {
+		return;
+	}
+
+	std::lock_guard<std::mutex> lock(replayMutex);
+
+	// The first frame starts the display.
+	if (!displayThread.thread.joinable()) {
+		displayThread.thread = std::thread(Render::controllerLoop);
+	}
+
+	// A frame 0 starts a new replay.
+	if (frame == 0) {
+		replay.clear();
+		nbReplays++;
+	}
+	replay.push_back(std::make_tuple(frame, angle, torque));
+}
+
+void Render::controllerLoop() {
 
 	// Display
-	renderInit();
-
-	exit = false;
+	if (!renderInit()) {
+		exitDisplay = true;
+		return;
+	}
 
 	// Prepare objects for replays
 	float angleDisplay = (float)M_PI;
 	float torqueDisplay = 0.0;
-	Environment env(set, params, pendulumLE.getDataSources());
-	TPG::TPGExecutionEngine tee(env);
 	uint64_t frame = 0;
-	std::deque<std::tuple<uint64_t, double, double>> replay;
+	uint64_t replayNumber = 0;
 
-	while (!exit) {
+	while (!exitDisplay) {
 
-		// Was a replay requested?
-		if (doDisplay) {
-			// Compute all moves
-			replay.clear();
-			pendulumLE.reset(0, Learn::LearningMode::VALIDATION);
-			for (auto action = 0; action < params.maxNbActionsPerEval; action++) {
-				auto vertexList = tee.executeFromRoot(**bestRoot);
-				const auto actionID = ((const TPG::TPGAction*)vertexList.first.back())->getActionID();
-				replay.push_back(std::make_tuple(action, pendulumLE.getAngle(), pendulumLE.getActionFromID(actionID)));
-				pendulumLE.doAction((double)actionID);
-
+		// Show the next frame of the replay, if any.
+		{
+			std::lock_guard<std::mutex> lock(replayMutex);
+			if (!replay.empty()) {
+				angleDisplay = (float)std::get<1>(replay.front());
+				torqueDisplay = (float)std::get<2>(replay.front());
+				frame = std::get<0>(replay.front());
+				replay.pop_front();
 			}
-
-			doDisplay = false;
+			replayNumber = nbReplays;
 		}
 
-		if (!replay.empty()) {
-			angleDisplay = (float)std::get<1>(replay.front());
-			torqueDisplay = (float)std::get<2>(replay.front());
-			frame = std::get<0>(replay.front());
-			replay.pop_front();
-		}
-
-		int event = Render::renderEnv(&angleDisplay, &torqueDisplay, frame, generation);
+		int event = Render::renderEnv(&angleDisplay, &torqueDisplay, frame, replayNumber);
 		switch (event) {
 		case 1:
 			std::cout << std::endl << "Display " << ((toggleDisplay) ? "de" : "re") << "activated." << std::endl;
@@ -148,8 +190,7 @@ void Render::controllerLoop(std::atomic<bool>& exit, std::atomic<bool>& toggleDi
 			break;
 
 		case -1:
-			exit = true;
-			doDisplay = false;
+			exitDisplay = true;
 			break;
 		case 0:
 		default:
@@ -158,14 +199,13 @@ void Render::controllerLoop(std::atomic<bool>& exit, std::atomic<bool>& toggleDi
 		}
 	}
 	Render::renderFinalize();
-	printf("\nProgram will terminate at the end of next generation.\n");
+	printf("\nDisplay closed, the training goes on.\n");
 	std::cout.flush();
 }
 
 void Render::displayText(const char* text, int posX, int posY) {
 	// Color of text
 	SDL_Color colorGreen = { 0, 255, 0, 255 };
-	SDL_Color colorWhite = { 255, 255, 255, 255 };
 
 	SDL_Surface* textSurf = TTF_RenderText_Blended(display.font, text,
 		colorGreen);
@@ -187,13 +227,8 @@ void Render::displayText(const char* text, int posX, int posY) {
 	SDL_DestroyTexture(texture);
 }
 
-int Render::renderEnv(float* state, float* torque, uint64_t frame, uint64_t generation) {
-	static long int i = 0;
-	static double max_fps = 0.;
-	static double avg_fps = 0.;
-	static double min_fps = DBL_MAX;
-
-	// Select the color for drawing. It is set to red here. 
+int Render::renderEnv(float* state, float* torque, uint64_t frame, uint64_t replay) {
+	// Select the color for drawing. It is set to red here.
 	SDL_SetRenderDrawColor(display.renderer, 255, 255, 255, 255);
 	// Clear the entire screen to our selected color.
 	SDL_RenderClear(display.renderer);
@@ -216,20 +251,19 @@ int Render::renderEnv(float* state, float* torque, uint64_t frame, uint64_t gene
 
 		SDL_Rect destArrow = { (DISPLAY_W - arrowWidth) / 2,
 			(int)(DISPLAY_H / 2 + 14 + scale * 50.0), arrowWidth , arrowHeight };
-		SDL_Point centerArrow = { arrowWidth / 2, arrowHeight / 2 };
 
 		// Display arrow
-		SDL_RenderCopyEx(display.renderer, display.textureArrow, NULL, &destArrow, NULL, NULL, (*torque > 0.0) ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
+		SDL_RenderCopyEx(display.renderer, display.textureArrow, NULL, &destArrow, 0, NULL, (*torque > 0.0) ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
 	}
 
-	// Print Generation text
-	char generationString[100];
-	sprintf(generationString, "   gen: %04lld", generation);
-	Render::displayText(generationString, 0, 0);
+	// Print Replay text
+	char replayString[100];
+	sprintf(replayString, "replay: %04llu", (unsigned long long)replay);
+	Render::displayText(replayString, 0, 0);
 
 	// Print FrameNumber text
-	char frameNumber[17];
-	sprintf(frameNumber, "frame: %4lld", frame);
+	char frameNumber[100];
+	sprintf(frameNumber, " frame: %4llu", (unsigned long long)frame);
 	Render::displayText(frameNumber, 0, 22);
 
 	// Proceed to the actual display
@@ -240,22 +274,23 @@ int Render::renderEnv(float* state, float* torque, uint64_t frame, uint64_t gene
 
 	SDL_Event event;
 	// Grab next events off the queue.
-	SDL_PollEvent(&event);
-	switch (event.type)
-	{
-	case SDL_KEYDOWN:
-		switch (event.key.keysym.sym) {
-		case SDLK_t:
-			return 1;
-		case SDLK_q:
-			return -1;
-		}
-		break; // Prevent fallthrough to SDL_QUIT
+	if (SDL_PollEvent(&event)) {
+		switch (event.type)
+		{
+		case SDL_KEYDOWN:
+			switch (event.key.keysym.sym) {
+			case SDLK_t:
+				return 1;
+			case SDLK_q:
+				return -1;
+			}
+			break; // Prevent fallthrough to SDL_QUIT
 
-	case SDL_QUIT:
-		return -1;
-	default:
-		break;
+		case SDL_QUIT:
+			return -1;
+		default:
+			break;
+		}
 	}
 
 	return 0;

@@ -2,6 +2,9 @@
 #include <math.h>
 
 #include "pendulum.h"
+#ifdef PENDULUM_RENDER
+#include "render.h"
+#endif
 
 const double Pendulum::MAX_SPEED = 8.0;
 const double Pendulum::MAX_TORQUE = 2.0;
@@ -14,44 +17,35 @@ const double Pendulum::STABILITY_THRESHOLD = 0.1;
 
 void Pendulum::setAngle(double newValue)
 {
-	this->currentState.setDataAt(typeid(double), 0, newValue);
+	this->dataSources.at(0).setScalarAt<double>(newValue, 0);
 }
 
 void Pendulum::setVelocity(double newValue)
 {
-	this->currentState.setDataAt(typeid(double), 1, newValue);
+	this->dataSources.at(0).setScalarAt<double>(newValue, 1);
 }
 
 double Pendulum::getAngle() const
 {
-	return *this->currentState.getDataAt(typeid(const double), 0).getSharedPointer<const double>();
+	return this->dataSources.at(0).view().getScalarAt<double>(0);
 }
 
 double Pendulum::getVelocity() const
 {
-	return *this->currentState.getDataAt(typeid(const double), 1).getSharedPointer<const double>();;
+	return this->dataSources.at(0).view().getScalarAt<double>(1);
 }
 
-std::vector<std::reference_wrapper<const Data::DataHandler>> Pendulum::getDataSources()
+void Pendulum::reset(size_t seed)
 {
-	auto result = std::vector<std::reference_wrapper<const Data::DataHandler>>();
-	result.push_back(this->currentState);
-	return result;
-}
-
-void Pendulum::reset(size_t seed, Learn::LearningMode mode, uint16_t iterationNumber, uint64_t generationNumber)
-{
-	// Create seed from seed and mode
-	size_t hash_seed = Data::Hash<size_t>()(seed) ^ Data::Hash<Learn::LearningMode>()(mode);
-
 	// Reset the RNG
-	this->rng.setSeed(hash_seed);
+	this->rng.setSeed(seed);
 
 	// Set initial state
 	this->setAngle(this->rng.getDouble(-M_PI, M_PI));
 	this->setVelocity(this->rng.getDouble(-1.0, 1.0));
 	this->nbActionsExecuted = 0;
 	this->totalReward = 0.0;
+	this->lastTorque = 0.0;
 }
 
 double Pendulum::getActionFromID(const uint64_t& actionID)
@@ -60,15 +54,19 @@ double Pendulum::getActionFromID(const uint64_t& actionID)
 	return (actionID <= availableActions.size()) ? result : -result;
 }
 
-void Pendulum::doAction(double actionID)
+void Pendulum::applyAction(const Data::DataValue& action)
 {
-	// Throw an exception if the actionID is not in the range of available actions
-	if (actionID < 0 || actionID >= this->availableActions.size() * 2 + 1) {
-		throw std::runtime_error("Pendulum::doAction: actionID out of range");
-	}
-
 	// Get the action
-	double currentAction = getActionFromID((uint64_t)actionID);
+	double currentAction;
+	if (this->discretizedActions) {
+		uint64_t actionID = action.getScalar<size_t>();
+		currentAction = getActionFromID(actionID);
+	}
+	else {
+		// The action is the torque.
+		currentAction = action.view().getScalarAt<double>(0);
+	}
+	this->lastTorque = currentAction;
 	currentAction *= Pendulum::MAX_TORQUE;
 
 	// Get current state
@@ -102,20 +100,23 @@ bool Pendulum::isCopyable() const
 	return true;
 }
 
-Learn::LearningEnvironment* Pendulum::clone() const
+std::shared_ptr<Evaluation::ReinforcementEnvironment> Pendulum::cloneSharedPtr() const
 {
-	return new Pendulum(*this);
+	// The data sources cannot be copied, a new Pendulum is built (it is reset before each evaluation).
+	return std::make_shared<Pendulum>(this->discretizedActions, this->availableActions);
 }
 
-double Pendulum::getScore() const
+double Pendulum::getLastReward() const
 {
 	if (isTerminal()) {
 		// 10/ln(nbActions-MinimumNumberOfActionToConsiderStability)
 		// The +2 is added to avoid dividing by ln(1) = 0.
 		return 10.0 / std::log(((double)this->nbActionsExecuted - (double)Pendulum::REWARD_HISTORY_SIZE + 2.0));
 	}
-	else {
+	else if (this->nbActionsExecuted == this->maxSteps) {
 		return this->totalReward / (double)this->nbActionsExecuted;
+	} else {
+		return 0.0;
 	}
 }
 
@@ -138,4 +139,13 @@ bool Pendulum::isTerminal() const
 
 	// The history is too short, or the pendulum was not stabilized.
 	return result;
+}
+
+void Pendulum::render()
+{
+#ifdef PENDULUM_RENDER
+	Render::addFrame(this->nbActionsExecuted, this->getAngle(), this->lastTorque);
+#else
+	throw std::runtime_error("Pendulum::render: the pendulum is built without render, set PENDULUM_RENDER to ON");
+#endif
 }

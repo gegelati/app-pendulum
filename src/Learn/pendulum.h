@@ -10,7 +10,7 @@
 * under CECILL-C License.
 * Link: https://github.com/preesm/preesm-apps/tree/master/org.ietr.preesm.reinforcement_learning
 */
-class Pendulum : public Learn::LearningEnvironment
+class Pendulum : public Evaluation::ReinforcementEnvironment
 {
 private:
 	// Constants for the pendulum behavior
@@ -33,11 +33,22 @@ private:
 	*
 	* A total of availableAction.size()*2 + 1 actions are thus available to
 	* the LearningAgent, through the doAction() method.
+	*
+	* Only used when the actions are discretized.
 	*/
 	const std::vector<double> availableActions;
 
+	/**
+	* \brief Are the actions discretized.
+	*
+	* If true, an action is the ID of a torque (see availableActions comment).
+	* Otherwise, an action is one value: the torque, as a fraction of
+	* MAX_TORQUE in [-1.0; 1.0].
+	*/
+	const bool discretizedActions;
+
 	/// Randomness control
-	Mutator::RNG rng;
+	RNG::RNG rng;
 
 	/// Reward history for score computation
 	double rewardHistory[REWARD_HISTORY_SIZE] = { 0.0 };
@@ -48,10 +59,13 @@ private:
 	/// Number of actions since the last reset
 	uint64_t nbActionsExecuted = 0;
 
-	/// Copy of current angle and velocity provided to the LearningAgent
-	/// Current angle of the pendulum in [-M_PI; M_PI]
-	/// Current velocity of the pendulum in [-1;1]
-	Data::PrimitiveTypeArray<double> currentState;
+	/// Torque of the last action, as a fraction of MAX_TORQUE in [-1.0; 1.0] (shown by render).
+	double lastTorque = 0.0;
+
+	// The current angle and velocity provided to the individuals are stored in
+	// dataSources.at(0) (see ReinforcementEnvironment).
+	// Current angle of the pendulum in [-M_PI; M_PI]
+	// Current velocity of the pendulum in [-1;1]
 
 protected:
 	/// Setter for angle state
@@ -60,25 +74,36 @@ protected:
 	/// Setter for velocity
 	void setVelocity(double newValue);
 
+	/// Inherited via ReinforcementEnvironment
+	virtual void applyAction(const Data::DataValue& action) override;
+
 public:
 
 	/**
 	* \brief Default constructor.
+	* 
+	* To handle both a continuous and a discretized mode, the Pendulum cannot use the DiscreteRL and continuousRL environments class.
 	*
 	* Attributes angle and velocity are set to 0.0 by default.
-	*/
-	Pendulum(const std::vector<double>& actions) :
-		LearningEnvironment(actions.size() * 2 + 1), // see availableActions comment.
-		availableActions{ actions },
-		currentState{ 2 }
-	{};
-
-	/**
-	* \brief Copy constructor for the Pendulum.
 	*
-	* Default copy constructor since all attributes are trivially copyable.
+	* \param[in] discretizedActions whether the actions are discretized (see discretizedActions comment).
+	* \param[in] actions the available actions when they are discretized (see
+	* availableActions comment).
 	*/
-	Pendulum(const Pendulum& other) = default;
+	Pendulum(bool discretizedActions = false, std::vector<double> actions = {}) :
+		ReinforcementEnvironment(
+			{ Dimensions::Requirement(Data::DataType::type<double>({ 2 })) },
+			discretizedActions
+				? Dimensions::Requirement(Data::DataType::type<size_t>(),
+					Constraints::NumericRange<size_t>::between(0, actions.size() * 2)) // see availableActions comment.
+				: Dimensions::Requirement(Data::DataType::type<double>({ 1 }),
+					Constraints::NumericRange<double>::between(-1.0, 1.0)),
+			1000), // Maximum number of actions per evaluation (maxNbActionsPerEval of the former params.json).
+		availableActions{ actions },
+		discretizedActions{ discretizedActions }
+	{
+		this->dataSources.push_back(Data::DataValue::array1d(std::vector<double>{ 0.0, 0.0 }));
+	};
 
 	/// Getter for angle state
 	double getAngle() const;
@@ -86,12 +111,8 @@ public:
 	/// Getter for velocity
 	double getVelocity() const;
 
-	/// Inherited via LearningEnvironment
-	virtual std::vector<std::reference_wrapper<const Data::DataHandler>> getDataSources() override;
-
-	/// Inherited via LearningEnvironment
-	virtual void reset(size_t seed = 0, Learn::LearningMode mode = Learn::LearningMode::TRAINING,
-					   uint16_t iterationNumber = 0, uint64_t generationNumber = 0) override;
+	/// Inherited via ReinforcementEnvironment
+	virtual void reset(size_t seed = 0) override;
 
 	/**
 	* \brief Get the action from its associated ID.
@@ -101,33 +122,22 @@ public:
 	*/
 	double getActionFromID(const uint64_t& actionID);
 
-	/// Inherited via LearningEnvironment
-	virtual void doAction(double actionID) override;
-
-	/// Inherited via LearningEnvironment
+	/// Inherited via ReinforcementEnvironment
 	virtual bool isCopyable() const override;
 
-	/// Inherited via LearningEnvironment
-	virtual LearningEnvironment* clone() const;
+	/// Inherited via ReinforcementEnvironment
+	virtual std::shared_ptr<Evaluation::ReinforcementEnvironment> cloneSharedPtr() const override;
 
 	/**
-	* \brief Get a score for the pendulum stabilization.
+	* \brief Get the reward of the last action.
 	*
-	* The score returned at any time can either be positive or negative.
+	* The reward is always negative, and closer to 0 when the pendulum is
+	* upward and still. The rewards are summed during an evaluation.
 	*
-	* A positive score is returned if the pendulum has been stabilized, that is,
-	* the isTerminal() method returns true.
-	* In such a case, the returned score will be $10 / ln(nbActionExecuted)$
-	* such that shorter convergence time leads to higher scores.
-	*
-	* A negative score is returned if the pendulum has not been stabilized
-	* (yet).
-	* In such a case, the returned score simply is the average reward since
+	* \return the reward of the last action, 0.0 if no action was done since
 	* the last reset.
-	*
-	* \return a double value corresponding to the score.
 	*/
-	virtual double getScore() const override;
+	virtual double getLastReward() const override;
 
 	/**
 	* \brief Is the pendulum considered stabilized.
@@ -139,6 +149,17 @@ public:
 	* \return true if the pendulum has been stabilized, false otherwise.
 	*/
 	virtual bool isTerminal() const override;
+
+	/**
+	* \brief Show the pendulum in a window (see Render::addFrame).
+	*
+	* Each episode rendered is a replay of the window, shown while the
+	* training goes on.
+	*
+	* \throw std::runtime_error if the pendulum is built without render
+	* (PENDULUM_RENDER is OFF).
+	*/
+	virtual void render() override;
 };
 
 #endif // !PENDULUM_H

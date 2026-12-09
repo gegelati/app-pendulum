@@ -6,8 +6,7 @@
 * Link : https://github.com/preesm/preesm-apps/tree/master/org.ietr.preesm.reinforcement_learning
 */
 
-#include <thread>
-#include <atomic>
+#include <cstdint>
 
 #define DISPLAY_W 500
 #define DISPLAY_H 500
@@ -20,39 +19,38 @@
 */
 namespace Render {
 	/**
+	* \brief Add a frame to the replay shown by the display.
+	*
+	* The first frame starts the display in its own thread (see
+	* controllerLoop), so the replays are shown while the training goes on.
+	* A frame 0 starts a new replay, which replaces the previous one.
+	* When the program ends, it waits for the window to be closed.
+	*
+	* \param[in] frame number of the frame in its replay.
+	* \param[in] angle angle of the pendulum.
+	* \param[in] torque torque applied to the pendulum, as a fraction of the
+	* maximum torque in [-1.0; 1.0].
+	*/
+	void addFrame(uint64_t frame, double angle, double torque);
+
+	/**
 	* \brief Controller loop for the display of replays.
 	*
-	* Function initialazing and controlling a display rendering replays of the 
-	* pendulum oscillations.
-	* This function should be launched in its own thread.
+	* Function initialazing and controlling a display rendering replays of the
+	* pendulum oscillations, added by addFrame.
+	* This function is launched in its own thread by addFrame.
 	*
-	* \param[in,out] exit Boolean value for controlling the end of the display 
-	* and the main program.
-	* \param[in,out] toggleDisplay Boolean value for activating and disabling
-	* the creation of replays for the best policy of the main learning loop, 
-	* at the end of each generation.
-	* \param[in,out] doDisplay Boolean value used as a semaphore to control the 
-	* creation of a new replay. This boolean value is set to true to start the 
-	* creation of a new replay, and this function resets it to false to 
-	* indicate that the replay has been created.
-	* \param[in] bestRoot TPGVertex from which the replay will be created.
-	* \param[in] set Instructions::Set of the TPGGraph to which the bestRoot 
-	* belongs.
-	* \param[in,out] pendulumLE Pendulum whose replays are created.
-	* \param[in] params LearningParameters of the main loop (needed for replays 
-	* creation).
-	* \param[in] generation Integer value representing the current generation 
-	* of the training process.
-	* 
+	* Keys: 't' deactivates and reactivates the new replays, 'q' (or closing
+	* the window) closes the display.
 	*/
-	void controllerLoop(std::atomic<bool>& exit, std::atomic<bool>& toggleDisplay, std::atomic<bool>& doDisplay,
-		const TPG::TPGVertex** bestRoot, const Instructions::Set& set, Pendulum& pendulumLE, const Learn::LearningParameters& params,
-		std::atomic<uint64_t>& generation);
+	void controllerLoop();
 
 	/**
 	 * \brief Initializes SDL renderer and TTF font
+	 *
+	 * \return false if the display could not be initialized.
 	 */
-	void renderInit();
+	bool renderInit();
 
 	/**
 	* \brief Function for rendering text in the displayed window.
@@ -67,13 +65,16 @@ namespace Render {
 	 * \brief Display the environment.
 	 *
 	 * \param[in] state Current angle of the pendulum to display.
-	 * \return An integer value is returned to the controller loop depending 
+	 * \param[in] torque Current torque applied to the pendulum.
+	 * \param[in] frame Number of the frame in its replay.
+	 * \param[in] replay Number of the replay.
+	 * \return An integer value is returned to the controller loop depending
 	 * on the action made by the user:
-	 * - -1: Exit the program.
+	 * - -1: Close the display.
 	 * -  0: No event
-	 * -  1: Toggle display of replay after each generation.
+	 * -  1: Toggle display of the new replays.
 	 */
-	int renderEnv(float* state, float* torque, uint64_t action, uint64_t generation);
+	int renderEnv(float* state, float* torque, uint64_t frame, uint64_t replay);
 
 	/**
 	 * \brief Close SDL and destroy opened textures.
