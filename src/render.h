@@ -82,4 +82,4 @@ namespace Render {
 	void renderFinalize();
 }
 
-#endif //RENDER_H
+#endif // RENDER_H

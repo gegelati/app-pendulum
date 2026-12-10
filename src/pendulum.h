@@ -13,15 +13,22 @@
 class Pendulum : public Evaluation::ReinforcementEnvironment
 {
 private:
-	// Constants for the pendulum behavior
-	static const double MAX_SPEED;
-	static const double MAX_TORQUE;
-	static const double TIME_DELTA;
-	static const double G;
-	static const double MASS;
-	static const double LENGTH;
-	static const size_t REWARD_HISTORY_SIZE = 300;
-	static const double STABILITY_THRESHOLD;
+	/// Maximum angular velocity of the pendulum.
+	static constexpr double MAX_SPEED = 8.0;
+	/// Maximum torque applied to the pendulum.
+	static constexpr double MAX_TORQUE = 2.0;
+	/// Duration of a step.
+	static constexpr double TIME_DELTA = 0.05;
+	/// Gravity.
+	static constexpr double G = 9.81;
+	/// Mass of the pendulum.
+	static constexpr double MASS = 1.0;
+	/// Length of the pendulum.
+	static constexpr double LENGTH = 1.0;
+	/// Number of rewards kept to check the stability.
+	static constexpr size_t REWARD_HISTORY_SIZE = 300;
+	/// Mean reward under which the pendulum is stable.
+	static constexpr double STABILITY_THRESHOLD = 0.1;
 
 	/**
 	* \brief Available actions for the LearningAgent.
@@ -78,6 +85,8 @@ protected:
 	virtual void applyAction(const Data::DataValue& action) override;
 
 public:
+	/// Maximum number of actions per episode.
+	static constexpr uint64_t MAX_STEPS = 1000;
 
 	/**
 	* \brief Default constructor.
@@ -98,7 +107,7 @@ public:
 					Constraints::NumericRange<size_t>::between(0, actions.size() * 2)) // see availableActions comment.
 				: Dimensions::Requirement(Data::DataType::type<double>({ 1 }),
 					Constraints::NumericRange<double>::between(-1.0, 1.0)),
-			1000), // Maximum number of actions per evaluation (maxNbActionsPerEval of the former params.json).
+			MAX_STEPS),
 		availableActions{ actions },
 		discretizedActions{ discretizedActions }
 	{
@@ -162,4 +171,4 @@ public:
 	virtual void render() override;
 };
 
-#endif // !PENDULUM_H
+#endif // PENDULUM_H

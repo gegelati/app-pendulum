@@ -6,15 +6,6 @@
 #include "render.h"
 #endif
 
-const double Pendulum::MAX_SPEED = 8.0;
-const double Pendulum::MAX_TORQUE = 2.0;
-const double Pendulum::TIME_DELTA = 0.05;
-const double Pendulum::G = 9.81;
-const double Pendulum::MASS = 1.0;
-const double Pendulum::LENGTH = 1.0;
-const double Pendulum::STABILITY_THRESHOLD = 0.1;
-
-
 void Pendulum::setAngle(double newValue)
 {
 	this->dataSources.at(0).setScalarAt<double>(newValue, 0);
